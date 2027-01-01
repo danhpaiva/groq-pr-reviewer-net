@@ -35,6 +35,9 @@ _Above: the tool reviewing its own source code._
 
 ## Setup
 
+These setup steps are for Groq, the default. To keep a diff on your machine,
+skip the key setup and see [Choosing an endpoint](#choosing-an-endpoint).
+
 1. Create a free API key at [console.groq.com/keys](https://console.groq.com/keys).
 
    > ⚠️ **Groq is not Grok.** [Groq](https://groq.com) (keys start with `gsk_`) is an
@@ -102,15 +105,43 @@ dotnet publish -c Release -r win-x64 --self-contained -o publish
 | `--staged` | Review staged changes (`git diff --staged`) |
 | `--diff <file>` | Review a `.diff`/`.patch` file instead of running git |
 | `--repo <path>` | Target repository (default: current directory) |
-| `--model <id>` | Groq model id (default: `openai/gpt-oss-120b`) |
+| `--provider <p>` | `groq` (default), `ollama`, or an OpenAI-compatible API base URL |
+| `--key-env <name>` | Environment variable holding a custom endpoint's API key |
+| `--model <id>` | Groq defaults to `openai/gpt-oss-120b`. Other providers require an explicit model for reviews. |
 | `--lang <code>` | Review language: `en`, `pt`, `es`, `fr`, `de`, or `ja` (default: `en`; unknown codes warn on stderr and use English) |
 | `--check` | Validate the API key setup without calling the API |
 | `--list-models` | List the model ids available to your key |
 | `--help`, `-h` | Show help |
 
+## Choosing an endpoint
+
+With Ollama running locally and a model already installed, check the configuration
+offline, list installed models and review a patch. Choose an ID from the list.
+
+```bash
+dotnet run -- --provider ollama --check
+dotnet run -- --provider ollama --list-models
+dotnet run -- --provider ollama --model llama3.2 --diff changes.diff
+```
+
+The Ollama preset uses `http://localhost:11434/v1` without a key. For another
+server, supply the API base including any path prefix. The CLI appends
+`/models` or `/chat/completions`. If the server only implements chat, skip
+listing and pass its model ID directly.
+
+```bash
+dotnet run -- --provider http://127.0.0.1:8080/v1 --model local --staged
+```
+
+Use HTTPS outside loopback. For authentication, set a dedicated environment
+variable ending in `_API_KEY` and pass its **name** with `--key-env` on the same
+command as the URL. Custom URLs never inherit `GROQ_API_KEY` or read `.env`.
+Check the destination with `--check` before sharing a diff. Redirects are disabled.
+Repeat the provider flags for every command. Omitting them selects Groq again.
+
 ## Output
 
-The CLI sends the diff to the model via Groq and prints a review organised into:
+The CLI sends the diff to the model via the selected endpoint and prints a review organised into:
 
 - Bugs and correctness
 - Security
@@ -122,7 +153,7 @@ window, and you get a warning on stderr when that happens.
 
 ## Tests
 
-Run the language selection and prompt tests with:
+Run the provider, language and prompt tests with:
 
 ```bash
 dotnet test tests/GroqPrReviewer.Tests/GroqPrReviewer.Tests.csproj
@@ -154,12 +185,11 @@ Then pass any of them with `--model`. Because every model sits behind the same
 OpenAI-compatible endpoint, recovering from a deprecation is a flag change, not a
 rewrite — that is the practical payoff of building on open weights.
 
-## ⚠️ Your diff leaves your machine
+## ⚠️ Check where your diff goes
 
-The diff is sent verbatim to Groq's API. If your changes contain credentials,
+The diff is sent to the selected endpoint (Groq by default). If your changes contain credentials,
 tokens or customer data, they go too. Before reviewing, check what is staged —
-`git diff --staged --stat` is a good habit. This tool deliberately never reads or
-transmits your `.env`, but it cannot tell a secret inside a diff from ordinary code.
+`git diff --staged --stat` is a good habit. A local endpoint may itself forward requests. Check its configuration too.
 
 _(Fittingly, this warning exists because the tool flagged it while reviewing itself.)_
 
@@ -173,8 +203,7 @@ _(Fittingly, this warning exists because the tool flagged it while reviewing its
 
 ## Contributing
 
-Issues and pull requests are welcome. The whole tool is about 300 lines across
-five files, with no dependencies beyond the .NET base class library, so it should
+Issues and pull requests are welcome. The CLI has no dependencies beyond the .NET base class library, so it should
 take about ten minutes to read end to end before you change anything:
 
 | File | Responsibility |
@@ -183,11 +212,10 @@ take about ten minutes to read end to end before you change anything:
 | `CliOptions.cs` | Argument parsing and the usage text |
 | `ApiKeyLoader.cs` | Resolves `GROQ_API_KEY` from the environment or `.env` |
 | `GitDiff.cs` | Runs `git diff` and captures its output |
-| `GroqClient.cs` | Talks to Groq: reviews, model listing, error messages |
+| `ReviewProvider.cs` | Selects the API base and key source |
+| `GroqClient.cs` | Sends reviews and lists models at the selected endpoint |
 
-Good first contributions: support for more providers via a `--provider` flag,
-reviewing a GitHub PR by URL, or a `--lang` flag so the review comes back in your
-own language.
+Another good first contribution is reviewing a GitHub PR by URL.
 
 ## License
 

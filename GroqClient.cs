@@ -5,18 +5,19 @@ using System.Text.Json;
 
 namespace GroqPrReviewer;
 
-/// <summary>Talks to Groq's OpenAI-compatible API.</summary>
+/// <summary>Talks to the selected OpenAI-compatible API.</summary>
 internal sealed class GroqClient : IDisposable
 {
-    private const string ChatCompletionsUrl = "https://api.groq.com/openai/v1/chat/completions";
-    private const string ModelsUrl = "https://api.groq.com/openai/v1/models";
-
     private readonly HttpClient _http;
+    private readonly ReviewProvider _provider;
 
-    public GroqClient(string apiKey)
+    public GroqClient(ReviewProvider provider, string? apiKey, HttpMessageHandler? handler = null)
     {
-        _http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
-        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        _provider = provider;
+        handler ??= new HttpClientHandler { AllowAutoRedirect = false, UseProxy = !provider.BaseUrl.IsLoopback };
+        _http = new HttpClient(handler) { BaseAddress = provider.BaseUrl, Timeout = TimeSpan.FromMinutes(2) };
+        if (apiKey is not null)
+            _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
     }
 
     /// <summary>
@@ -27,7 +28,7 @@ internal sealed class GroqClient : IDisposable
     {
         // Listing is a cheap call; don't let it hang for the full review timeout.
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        using var response = await _http.GetAsync(ModelsUrl, timeout.Token);
+        using var response = await _http.GetAsync("models", timeout.Token);
         var body = await response.Content.ReadAsStringAsync(timeout.Token);
 
         if (!response.IsSuccessStatusCode)
@@ -36,7 +37,7 @@ internal sealed class GroqClient : IDisposable
         using var doc = JsonDocument.Parse(body);
 
         if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-            throw new InvalidOperationException($"Unexpected response from the Groq models endpoint: {body}");
+            throw new InvalidOperationException($"Unexpected response from the {_provider.Name} models endpoint.");
 
         var ids = new List<string>();
         foreach (var entry in data.EnumerateArray())
@@ -65,7 +66,7 @@ internal sealed class GroqClient : IDisposable
         var json = JsonSerializer.Serialize(requestBody);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-        using var response = await _http.PostAsync(ChatCompletionsUrl, content);
+        using var response = await _http.PostAsync("chat/completions", content);
         var responseBody = await response.Content.ReadAsStringAsync();
 
         if (!response.IsSuccessStatusCode)
@@ -118,8 +119,12 @@ internal sealed class GroqClient : IDisposable
         return $"{fence}diff\n{diff}\n{fence}";
     }
 
-    internal static string DescribeApiError(HttpStatusCode status, string body)
+    private string DescribeApiError(HttpStatusCode status, string body)
     {
+        // A custom server may echo the request, including its authorization header.
+        if (_provider != ReviewProvider.Groq)
+            return $"{_provider.Name} API error ({(int)status} {status}). Check the base URL, key and model.";
+
         var detail = TryExtractErrorMessage(body) ?? body;
 
         var hint = status switch
